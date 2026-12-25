@@ -152,7 +152,9 @@ export function createInspector(stage, output, readTile, explore) {
   window.addEventListener("blur", hide);
   output.onclick = (e) => {
     if (!enabled) return;
-    const cell = e.detail === 0 ? (index < 0 ? center : index) : hit(e);
+    // Click events round fractional coordinates. Keep the exact hovered or
+    // keyboard-selected cell, and hit-test only when there is no preview.
+    const cell = index >= 0 ? index : e.detail === 0 ? center : hit(e);
     if (cell >= 0 && readTile(cell) != null) explore(readTile(cell));
   };
   output.onkeydown = (e) => {
