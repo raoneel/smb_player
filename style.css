@@ -1076,3 +1076,78 @@ progress {
     margin-top: 4px;
   }
 }
+
+#loading {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  background: #090b10d9;
+  cursor: default;
+}
+
+.loadCard {
+  display: grid;
+  width: min(88%, 355px);
+  gap: 12px;
+  color: var(--paper);
+}
+
+#loadingName {
+  font-size: 1.08rem;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.loadInfo {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.91rem;
+  align-items: center;
+}
+
+#percent {
+  font: 600 0.9rem var(--mono);
+}
+#loadingProgress {
+  margin: 0;
+  height: 12px;
+  accent-color: var(--red);
+}
+
+#cancelLoad {
+  justify-self: center;
+  border: 1px solid #aaa;
+  padding: 7px 14px;
+  border-radius: 4px;
+  font-size: 0.9rem;
+  color: white;
+}
+
+#cancelLoad:hover {
+  background: #ffffff24;
+}
+
+.sources {
+  font-size: 0.87rem;
+  margin: 0 0 18px;
+}
+.sources summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.sources p {
+  margin: 8px 0;
+}
+.sources a {
+  display: inline;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.sources div {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+}

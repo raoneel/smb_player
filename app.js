@@ -5,7 +5,9 @@ import { openAtlas } from "./atlas.js";
 import { createInspector } from "./inspector.js";
 import { tiles, screenColors } from "./bank.js";
 import { drawFrame } from "./picture.js";
-import { createEncoder } from "./encoder.js";
+import { NES_FPS } from "./schedule.js";
+import { convert } from "./convert.js";
+import { demoMovie } from "./demo.js";
 
 const $ = (id) => document.getElementById(id);
 const video = $("video"),
@@ -15,43 +17,19 @@ const input = $("original"),
   output = $("output"),
   stage = $("screen");
 const picture = input.getContext("2d", { alpha: false });
-const source = document.createElement("canvas");
-const sample = source.getContext("2d", { willReadFrequently: true, alpha: false });
 const target = output.getContext("2d", { alpha: false });
 // Both the demo and imported video use the same NES frame buffer.
 const { width, height } = output;
-source.width = width;
-source.height = height;
-sample.imageSmoothingQuality = "high";
 const pixels = target.createImageData(width, height);
 let retro = true,
   tileIds,
   lastPalette,
-  searching = false,
-  autoPlayAfterSearch = false;
-function makeEncoder() {
-  return createEncoder(
-    () => {
-      draw(true);
-      if (autoPlayAfterSearch) {
-        autoPlayAfterSearch = false;
-        play();
-      }
-    },
-    () => {
-      searching = false;
-      $("status").textContent = "Fixed";
-      message("Using a fixed NES palette. Automatic search is unavailable.");
-      if (autoPlayAfterSearch) {
-        autoPlayAfterSearch = false;
-        play();
-      }
-    },
-  );
-}
-function showPalette({ palettes, pending, fixed }) {
-  searching = pending;
-  $("status").textContent = pending ? "Matching…" : fixed ? "Fixed" : "Automatic";
+  movie = demoMovie,
+  conversion = null;
+function showPalette(palettes, shot) {
+  const label =
+    movie.shots.length === 1 ? "One shot" : "Shot " + (shot + 1) + " / " + movie.shots.length;
+  if ($("status").textContent !== label) $("status").textContent = label;
   const key = palettes.join(",");
   if (lastPalette === key) return;
   lastPalette = key;
@@ -80,8 +58,7 @@ let mode = "effect",
   lastDraw = -1,
   volume = 0.8,
   muted = false;
-let pending = 0,
-  messageTimer,
+let messageTimer,
   raf = 0,
   recording = null,
   exportURL = "",
@@ -124,25 +101,27 @@ function sizeScreen() {
 }
 function draw(force = false) {
   // Match convert.py's 4:3 center crop before sampling the 256 × 240 grid.
-  if (isDemo()) {
+  if (mode !== "effect" && isDemo()) {
     picture.save();
     picture.scale(input.height / 540, input.height / 540);
     picture.translate(-120, 0);
     drive(picture, position);
     picture.restore();
-  } else {
+  } else if (mode !== "effect") {
     if (video.readyState < 2) return;
     const { videoWidth: w, videoHeight: h } = video;
     const cw = Math.min(w, (h * 4) / 3);
     const ch = Math.min(h, (w * 3) / 4);
     picture.drawImage(video, (w - cw) / 2, (h - ch) / 2, cw, ch, 0, 0, input.width, input.height);
   }
+  const index = Math.min(movie.count - 1, Math.floor(position * NES_FPS));
+  const shot = movie.frameShot[index];
+  const { palettes } = movie.shots[shot];
+  showPalette(palettes, shot);
   if (mode !== "original" || active() || force) {
-    sample.drawImage(input, 0, 0, width, height);
-    const frame = encoder.encode(sample.getImageData(0, 0, width, height).data, position);
-    drawFrame(frame, pixels.data);
-    tileIds = frame.tileIds;
-    showPalette(frame);
+    const attributes = movie.attributes.subarray(index * 240, (index + 1) * 240);
+    tileIds = movie.tiles.subarray(index * 960, (index + 1) * 960);
+    drawFrame({ tileIds, attributes, palettes }, pixels.data);
     target.putImageData(pixels, 0, 0);
     inspector.update();
     recording?.paint();
@@ -156,12 +135,11 @@ function tick(now) {
     finish();
     return;
   }
-  if (Math.abs(position - lastDraw) >= 1 / 32) draw();
+  if (Math.floor(position * NES_FPS) !== Math.floor(lastDraw * NES_FPS)) draw();
   timeline();
   raf = requestAnimationFrame(tick);
 }
 function pause() {
-  autoPlayAfterSearch = false;
   playing = false;
   cancelAnimationFrame(raf);
   video.pause();
@@ -189,8 +167,7 @@ function seek(t) {
   timeline();
 }
 async function play() {
-  if (playing) return;
-  autoPlayAfterSearch = false;
+  if (playing || conversion) return;
   if (position >= total - 0.002) seek(0);
   message("");
   playing = true;
@@ -214,7 +191,7 @@ async function play() {
   raf = requestAnimationFrame(tick);
 }
 function toggle() {
-  if (!active()) playing ? pause() : play();
+  if (!active() && !conversion) playing ? pause() : play();
 }
 function split() {
   const x = +$("compare").value;
@@ -259,13 +236,13 @@ function showSource(name) {
   $("seek").max = total;
   position = 0;
   lastDraw = -1;
-  encoder.reset();
   changeMode("effect");
   timeline();
   volumeUI();
 }
 function demo() {
-  pending++;
+  cancelConversion();
+  movie = demoMovie;
   pause();
   if (fileURL) URL.revokeObjectURL(fileURL);
   fileURL = "";
@@ -275,56 +252,110 @@ function demo() {
   message("");
   showSource("Sunset Drive");
 }
-function loadFile(file) {
+function setBusy(busy) {
+  $("loading").hidden = !busy;
+  for (const id of ["play", "export", "seek", "restore", "explore", "compare"]) $(id).disabled = busy;
+  for (const button of $("view").children) button.disabled = busy;
+  inspector.enable(!busy && mode === "effect");
+}
+
+function cancelConversion() {
+  if (!conversion) return;
+  conversion.abort();
+  conversion = null;
+  setBusy(false);
+}
+
+function progress(label, fraction) {
+  $("task").textContent = label;
+  $("percent").textContent = Math.round(fraction * 100) + "%";
+  $("loadingProgress").value = fraction;
+}
+
+function loadVideo(element, url, signal) {
+  return new Promise((resolve, reject) => {
+    function done() {
+      element.removeEventListener("loadeddata", done);
+      element.removeEventListener("error", done);
+      signal.removeEventListener("abort", done);
+      if (signal.aborted) reject(signal.reason);
+      else if (
+        element.error ||
+        !element.videoWidth ||
+        !Number.isFinite(element.duration) ||
+        element.duration <= 0
+      )
+        reject(new Error("Invalid MP4"));
+      else resolve();
+    }
+    signal.addEventListener("abort", done, { once: true });
+    element.addEventListener("loadeddata", done, { once: true });
+    element.addEventListener("error", done, { once: true });
+    element.src = url;
+  });
+}
+
+async function loadFile(file) {
   if (!file || active()) return;
   if (!/\.mp4$/i.test(file.name)) {
     message("Choose an MP4 video.");
     return;
   }
   pause();
-  const id = ++pending;
-  $("export").disabled = true;
+  cancelConversion();
+  audio.ensure();
+  conversion = new AbortController();
+  const { signal } = conversion;
   const url = URL.createObjectURL(file);
-  // Validate a new file before replacing the current clip.
   const probe = document.createElement("video");
   probe.preload = "auto";
   probe.playsInline = true;
-  message("Opening video…", 0);
-  const reject = () => {
-    URL.revokeObjectURL(url);
-    if (id === pending) {
-      $("export").disabled = false;
-      message("Cannot open that video. Try an H.264 MP4.");
-    }
-  };
-  probe.onerror = reject;
-  probe.onloadeddata = () => {
-    if (
-      id !== pending ||
-      !probe.videoWidth ||
-      !Number.isFinite(probe.duration) ||
-      probe.duration <= 0
-    ) {
-      reject();
-      return;
-    }
-    probe.onerror = null;
-    if (fileURL) URL.revokeObjectURL(fileURL);
-    fileURL = url;
-    video.src = url;
-    video.onloadeddata = () => {
-      if (fileURL !== url || id !== pending) return;
-      total = video.duration;
-      message("");
-      showSource(file.name);
-      if (searching) autoPlayAfterSearch = true;
-      else play();
+  probe.muted = true;
+  message("");
+  $("loadingName").textContent = file.name;
+  progress("Opening video", 0);
+  setBusy(true);
+  // Keep the previous movie intact until every palette and frame is ready.
+  try {
+    await loadVideo(probe, url, signal);
+    const result = await convert(file, probe, signal, progress);
+    signal.throwIfAborted();
+    // Switch the playback element only after analysis. If a new selection
+    // interrupts the final load, put the previous source back in place.
+    const restore = () => {
+      if (fileURL) {
+        video.src = fileURL;
+        video.currentTime = position;
+      } else {
+        video.removeAttribute("src");
+        video.load();
+      }
     };
+    signal.addEventListener("abort", restore, { once: true });
+    await loadVideo(video, url, signal);
+    signal.removeEventListener("abort", restore);
+    if (fileURL) URL.revokeObjectURL(fileURL);
+    movie = result;
+    fileURL = url;
+    total = video.duration;
+    conversion = null;
+    setBusy(false);
+    showSource(file.name);
+    play();
+  } catch (error) {
+    if (signal.aborted) return;
+    console.warn("Could not convert video", error);
+    cancelConversion();
+    if (fileURL === url) demo();
+    message("Cannot open that video. Try a shorter H.264 MP4.");
+  } finally {
     probe.removeAttribute("src");
     probe.load();
-  };
-  probe.src = url;
+    if (fileURL !== url) URL.revokeObjectURL(url);
+  }
 }
+$("cancelLoad").onclick = cancelConversion;
+$("loading").onclick = (event) => event.stopPropagation();
 function pick() {
   $("file").click();
 }
@@ -339,7 +370,7 @@ video.onended = () => {
   if (playing) finish();
 };
 video.onerror = () => {
-  if (fileURL) {
+  if (fileURL && !conversion) {
     if (active()) abortExport("Could not decode the video.");
     demo();
     message("Video decoding failed. Try a different file.");
@@ -439,6 +470,10 @@ document.querySelectorAll("dialog").forEach(
 );
 document.addEventListener("keydown", (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey || document.querySelector("dialog[open]")) return;
+  if (conversion) {
+    if (e.key === "Escape") cancelConversion();
+    return;
+  }
   if (e.key === "Escape" && player.classList.contains("enlarged")) expand();
   if (e.target instanceof HTMLInputElement) return;
   if (e.code === "Space" && e.target.tagName !== "BUTTON") {
@@ -460,6 +495,7 @@ const save = $("save"),
 const format =
   window.MediaRecorder &&
   [
+    "video/mp4;codecs=avc1.42E02A,mp4a.40.2",
     "video/mp4;codecs=avc1.42E028,mp4a.40.2",
     "video/mp4;codecs=avc1.42E01F,mp4a.40.2",
     "video/webm;codecs=vp9,opus",
@@ -546,20 +582,13 @@ record.onclick = async () => {
       await new Promise((resolve) => video.addEventListener("seeked", resolve, { once: true }));
     if (job !== ticket) return;
     draw(true);
-    // Finish the first palette search before starting the recording clock.
-    if (searching) {
-      const until = performance.now() + 5000;
-      while (searching && job === ticket && performance.now() < until)
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      if (job !== ticket) return;
-    }
     const canvas = document.createElement("canvas");
     canvas.width = output.width * scale;
     canvas.height = output.height * scale;
     const c = canvas.getContext("2d", { alpha: false });
     c.imageSmoothingEnabled = false;
     const paint = () => c.drawImage(output, 0, 0, canvas.width, canvas.height);
-    const stream = canvas.captureStream(30);
+    const stream = canvas.captureStream(60);
     if (!isDemo()) {
       const track = audio.getTrack();
       if (!track) throw Error("No recordable audio");
@@ -611,6 +640,5 @@ window.addEventListener("pagehide", (e) => {
   if (!e.persisted) audio.close();
 });
 const inspector = createInspector(stage, output, (index) => tileIds?.[index], explore);
-const encoder = makeEncoder();
 sizeScreen();
 showSource("Sunset Drive");

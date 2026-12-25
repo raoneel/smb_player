@@ -1,137 +1,134 @@
 import { makeMatcher } from "./matcher.js";
 import { tiles, referenceRGB } from "./bank.js";
-import { grade, smooth } from "./grade.js";
-const NES_FPS = 60.0988;
+import { measureRange, grade, smooth } from "./grade.js";
+import { schedule, sourceFrame, outputCount } from "./schedule.js";
 
-// The loader can write 28 consecutive runs of five cells per vblank.
-// As in build.py, spend the available writes where they reduce error most.
-function updateTable(table, next, frames) {
-  if (!table || frames > 8) return next;
-  const { gains } = next;
-  for (let run = 0; run < 28 * frames; run++) {
-    let best = 0,
-      start = 0;
-    let sum = 0;
-    for (let i = 0; i < 960; i++) {
-      sum += gains[i];
-      if (i >= 5) sum -= gains[i - 5];
-      if (i >= 4 && sum > best) {
-        best = sum;
-        start = i - 4;
-      }
-    }
-    if (best < 1) break;
-    for (let i = start; i < start + 5; i++) {
-      if (gains[i] > 0) table[i] = next[i];
-      gains[i] = 0;
+// convert.py samples the top-left pixel of every 8×8 tile before grading.
+export function difference(a, b) {
+  let sum = 0;
+  for (let y = 0; y < 240; y += 8) {
+    for (let p = y * 256 * 4; p < (y + 1) * 256 * 4; p += 8 * 4) {
+      sum += Math.abs(a[p] - b[p]) + Math.abs(a[p + 1] - b[p + 1]) + Math.abs(a[p + 2] - b[p + 2]);
     }
   }
-  return table;
+  return sum / (960 * 3);
 }
 
-// Detect cuts using a coarse color signature. Keeping the palette stable
-// within each shot avoids flickering between similarly good color choices.
-function signature(image) {
-  const out = new Uint8Array(16 * 15 * 3);
-  let n = 0;
-  for (let y = 8; y < 240; y += 16)
-    for (let x = 8; x < 256; x += 16) {
-      const i = (y * 256 + x) * 4;
-      out[n++] = image[i];
-      out[n++] = image[i + 1];
-      out[n++] = image[i + 2];
-    }
-  return out;
-}
-function distance(a, b) {
-  let total = 0;
-  for (let i = 0; i < a.length; i++) total += Math.abs(a[i] - b[i]);
-  return total / a.length;
-}
-
-export function createEncoder(ready, onError) {
-  const matcher = makeMatcher(tiles, referenceRGB);
-  let worker,
-    shotStart,
-    shot,
-    sequence = 0,
-    previous,
-    prior,
-    table,
-    last = -1000,
-    lastSignature;
-  const cache = [];
-  const init = () => {
-    worker = new Worker(new URL("./palette-worker.js", import.meta.url), { type: "module" });
-    worker.onmessage = ({ data }) => {
-      if (data.id !== shot?.id) return;
-      Object.assign(shot, data, { pending: false });
-      cache.unshift(shot);
-      if (cache.length > 64) cache.pop();
-      table = null;
-      ready();
-    };
-    worker.onerror = () => {
-      worker.terminate();
-      worker = null;
-      if (shot) {
-        shot.pending = false;
-        shot.fixed = true;
-      }
-      onError();
-    };
-    worker.postMessage({ tiles, rgb: referenceRGB });
-  };
-  try {
-    init();
-  } catch {
-    onError();
+// changes[f-1] is the transition into source frame f, sampled at 30 fps.
+// A pan can change many pixels. A cut also stands out from nearby motion.
+export function findScenes(changes) {
+  const cuts = [0];
+  const length = changes.length + 1;
+  for (let f = 15; f <= length - 15; f++) {
+    const change = changes[f - 1];
+    if (change <= 18 || f - cuts.at(-1) < 15) continue;
+    const neighbours = changes.slice(f - 4, f + 3);
+    neighbours.splice(3, 1);
+    neighbours.sort((a, b) => a - b);
+    if (change > 3 * ((neighbours[2] + neighbours[3]) / 2)) cuts.push(f);
   }
+  return cuts;
+}
 
-  function changeShot(image, key) {
-    table = prior = previous = null;
-    shot = cache.find((s) => distance(s.key, key) < 14);
-    if (shot) return;
-    // The first pass uses a fixed four-palette set until the worker finishes.
-    const palettes = Uint8Array.of(15, 0, 16, 48, 15, 23, 38, 55, 15, 2, 17, 33, 15, 20, 36, 37);
-    const attributes = matcher.assign(image, palettes);
-    shot = { palettes, attributes, key, id: ++sequence, pending: !!worker, fixed: !worker };
-    worker?.postMessage({ id: shot.id, image });
-  }
-
-  function encode(input, time) {
-    const frame = Math.floor(time * NES_FPS);
-    const elapsed = frame - last;
-    if (elapsed === 0 && table) return { ...shot, tileIds: table };
-    const key = signature(input);
-    const image = grade(input);
-    const jumped = elapsed < 0 || elapsed > 12;
-    const cut = shot && time - shotStart >= 0.5 && distance(key, lastSignature) > 38;
-    if (!shot || cut || (jumped && distance(key, shot.key) > 21)) {
-      shotStart = time;
-      changeShot(image, key);
-    } else if (jumped) {
-      shotStart = time;
-      table = prior = previous = null;
-    }
-    // For live playback use a one-sample delay for the centered 20/60/20 filter.
-    const target = prior && previous ? smooth(prior, previous, image) : image;
-    const ids = matcher.match(target, shot.palettes, shot.attributes, table);
-    table = updateTable(table, ids, Math.max(1, elapsed));
-    prior = previous;
+function sampleChanges(frames) {
+  let previous = frames.get(0);
+  const changes = [];
+  for (let i = 1; i < frames.length; i++) {
+    const image = frames.get(i);
+    changes.push(difference(previous, image));
     previous = image;
-    last = frame;
-    lastSignature = key;
-    return { ...shot, tileIds: table };
   }
-  function reset() {
-    if (shot?.pending && worker) {
-      worker.terminate();
-      init();
+  return changes;
+}
+
+// Keep a small rolling window so smoothing can look ahead without holding
+// an entire shot as floating-point pixels. A table preload can jump ahead.
+function gradedFrames(frames, shots, owner) {
+  const cache = new Map();
+  function get(i) {
+    if (!cache.has(i)) {
+      if (cache.size >= 5) cache.delete(cache.keys().next().value);
+      cache.set(i, grade(frames.get(i), shots[owner[i]].range));
     }
-    cache.length = 0;
-    last = -1000;
-    shot = prior = previous = table = lastSignature = null;
+    return cache.get(i);
   }
-  return { encode, reset };
+  return (i) => {
+    if (owner[i - 1] !== owner[i] || owner[i] !== owner[i + 1]) return get(i);
+    return smooth(get(i - 1), get(i), get(i + 1));
+  };
+}
+
+export async function encodeMovie(frames, searchSeed, report = () => {}) {
+  if (!frames.length) throw new Error("The video has no frames.");
+  const cuts = findScenes(frames.changes ?? sampleChanges(frames));
+  const owner = new Uint32Array(frames.length);
+  const shots = cuts.map((start, index) => {
+    const end = cuts[index + 1] ?? frames.length;
+    owner.fill(index, start, end);
+    return { start, end };
+  });
+  const matcher = makeMatcher(tiles, referenceRGB);
+  const image = gradedFrames(frames, shots, owner);
+  for (const [index, shot] of shots.entries()) {
+    const { start, end } = shot;
+    const length = end - start;
+    const progress = (fraction) =>
+      report(
+        "Choosing colors · Shot " + (index + 1) + " of " + shots.length,
+        (index + fraction) / shots.length,
+      );
+    progress(0);
+    shot.range = measureRange({
+      length,
+      *[Symbol.iterator]() {
+        for (let i = start; i < end; i++) yield frames.get(i);
+      },
+    });
+    // np.linspace(0, length - 1, 5).astype(int)[1:4]
+    const examples = [1, 2, 3].map((n) => image(start + Math.floor(((length - 1) * n) / 4)));
+    const fractions = [0, 0, 0];
+    const search = searchSeed ?? ((images, seed, update) => matcher.search(images, seed, update));
+    const results = await Promise.all(
+      [0, 1, 2].map((seed) =>
+        search(examples, seed, (value) => {
+          fractions[seed] = value;
+          progress(0.05 + 0.28 * (fractions[0] + fractions[1] + fractions[2]));
+        }),
+      ),
+    );
+    // Keep seed order on ties, even when workers finish in a different order.
+    shot.palettes = results.reduce((a, b) => (b.best < a.best ? b : a)).palettes;
+    function* samples() {
+      const stride = Math.max(1, Math.floor(length / 12));
+      for (let i = start; i < end; i += stride) yield image(i);
+    }
+    shot.attributes = matcher.assignFrames(samples(), shot.palettes);
+    progress(1);
+  }
+
+  function match(i, prior) {
+    const shot = shots[owner[i]];
+    return matcher.match(image(i), shot.palettes, shot.attributes, prior);
+  }
+
+  // Store what actually made it into each visible table. Preview, seeking
+  // and recording then read identical frames regardless of display refresh.
+  const count = outputCount(frames.length);
+  const movie = {
+    shots: shots.map(({ start, palettes, attributes }) => ({ start, palettes, attributes })),
+    count,
+    frameShot: new Uint32Array(count),
+    tiles: new Uint8Array(count * 960),
+    attributes: new Uint8Array(count * 240),
+  };
+  let i = 0;
+  report("Matching tiles", 0);
+  for (const frame of schedule(shots, match, frames.length)) {
+    movie.tiles.set(frame.tileIds, i * 960);
+    movie.attributes.set(frame.attributes, i * 240);
+    movie.frameShot[i] = owner[sourceFrame(i, frames.length)];
+    i++;
+    if (i % 8 === 0 || i === count) report("Matching tiles", i / count);
+  }
+  return movie;
 }

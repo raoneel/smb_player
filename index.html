@@ -82,6 +82,16 @@
               value="50"
               hidden
             />
+            <div id="loading" hidden>
+              <div class="loadCard">
+                <strong id="loadingName"></strong>
+                <div class="loadInfo">
+                  <span id="task" role="status"></span><span id="percent"></span>
+                </div>
+                <progress id="loadingProgress" value="0" max="1" aria-labelledby="task"></progress>
+                <button id="cancelLoad">Cancel</button>
+              </div>
+            </div>
             <div class="message" id="message" role="status" hidden></div>
           </div>
           <div class="transport">
@@ -123,7 +133,7 @@
               <div id="stats">
                 <div>Screen <strong>256 × 240</strong></div>
                 <div>Tile grid <strong>32 × 30</strong></div>
-                <div>Palette <strong id="status">Auto</strong></div>
+                <div>Palette <strong id="status">One shot</strong></div>
               </div>
             </div>
             <div class="setting audio">
@@ -163,9 +173,18 @@
           scales. Four palettes share one background color. Each 16 × 16 region uses one palette.
         </p>
         <p>
-          Like the original converter, the player updates groups of five tiles. The player crops video
-          to 4:3, detects cuts automatically and uses a shorter palette search than the original offline
-          encoder. Drag the divider in Split view to compare the original and NES pictures.
+          The player crops to 4:3 and checks for cuts at 30 frames per second. A cut must stand out from
+          the motion around it and be at least half a second from the last cut.
+        </p>
+        <p>
+          Before playback, the player tries 2,100 palette changes per shot using frames from the
+          quarter, halfway and three-quarter marks. Each shot keeps the same four palettes and one
+          palette assignment per region. The player updates groups of five tiles within the NES write
+          limit.
+        </p>
+        <p>
+          Browser decoding and scaling can produce slightly different colors than FFmpeg. Drag the
+          divider in Split view to compare the original and NES pictures.
         </p>
         <h3>Tile explorer</h3>
         <p>
@@ -182,6 +201,19 @@
           8-bit audio simulates the NES player’s 7-bit mono output. The demo is silent. Export saves the
           processed picture and selected audio at normal playback speed.
         </p>
+        <details class="sources">
+          <summary>Video libraries and source code</summary>
+          <p>
+            <a href="media-license.txt">Mediabunny</a> reads MP4 files. For supported video formats,
+            <a href="libav/NOTICE.txt">libav.js</a> scales the picture using FFmpeg’s area filter. Other
+            formats use browser scaling.
+          </p>
+          <div>
+            <a href="libav/sources/libav.js.tar.xz" download>libav.js</a>
+            <a href="libav/sources/ffmpeg-8.1.tar.xz" download>FFmpeg 8.1</a>
+            <a href="libav/sources/opus-1.6.1.tar.gz" download>Opus 1.6.1</a>
+          </div>
+        </details>
         <div class="keys"><kbd>Space</kbd> Play / pause <kbd>M</kbd> Mute <kbd>F</kbd> Fullscreen</div>
       </article>
     </dialog>

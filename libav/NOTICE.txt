@@ -1,0 +1,20 @@
+smbplayer uses the unmodified WebAssembly modules from
+@libav.js/variant-webcodecs-avf 6.9.8 for FFmpeg area scaling.
+The modules are loaded separately when a compatible MP4 is opened.
+The browser handles video decoding. Video data stays on the device.
+
+libav.js v6.9.8.1
+https://github.com/Yahweasel/libav.js/releases/tag/v6.9.8.1
+
+FFmpeg 8.1 is distributed under the GNU Lesser General Public License 2.1.
+The full notices for FFmpeg, Opus and the other components are included
+in the header of libav-6.9.8.1-webcodecs-avf.wasm.mjs.
+
+Download the source archives for this build from the same directory.
+  ./sources/libav.js.tar.xz
+  ./sources/ffmpeg-8.1.tar.xz
+  ./sources/opus-1.6.1.tar.gz
+
+The libav.js archive includes build instructions in README.md and the
+webcodecs-avf build configuration. These are the matching archives from
+the sources directory of https://registry.npmjs.org/libav.js/-/libav.js-6.9.8.tgz

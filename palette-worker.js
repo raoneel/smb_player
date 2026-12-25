@@ -1,11 +1,8 @@
 import { makeMatcher } from "./matcher.js";
+import { tiles, referenceRGB } from "./bank.js";
 
-let matcher;
-self.onmessage = ({ data }) => {
-  if (data.tiles) {
-    matcher = makeMatcher(data.tiles, data.rgb);
-    return;
-  }
-  const { palettes, attributes } = matcher.search(data.image);
-  self.postMessage({ palettes, attributes, id: data.id }, [palettes.buffer, attributes.buffer]);
+const matcher = makeMatcher(tiles, referenceRGB);
+self.onmessage = ({ data: { images, seed } }) => {
+  const result = matcher.search(images, seed, (progress) => self.postMessage({ progress }));
+  self.postMessage({ result });
 };

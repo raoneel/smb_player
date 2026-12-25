@@ -1,7 +1,11 @@
+import { getTrials } from "./trials.js";
+
 // Screen cells are 8×8 pixels. Each 2×2 group of cells shares a palette.
 const CELLS = 32 * 30;
 const BLOCKS = 16 * 15;
 const TILES = 256;
+const SEARCH_FRAMES = 3;
+const ITERATIONS = 700;
 const region = Uint8Array.from({ length: CELLS }, (_, i) => (i >> 6) * 16 + ((i & 31) >> 1));
 const quarter = Uint8Array.from({ length: 64 }, (_, i) => (i >> 5) * 2 + ((i >> 2) & 1));
 const patch = Uint8Array.from({ length: 64 }, (_, i) => (i >> 4) * 4 + ((i >> 1) & 3));
@@ -73,21 +77,6 @@ function compileTiles(tiles, project) {
   return { gram, positions, ends, triples };
 }
 
-const excluded = new Set([0x0d, 0x0e, 0x1d, 0x1e, 0x1f, 0x2e, 0x2f, 0x3e, 0x3f, 0x20]);
-const choices = Array.from({ length: 64 }, (_, i) => i).filter((i) => !excluded.has(i));
-const backgrounds = [0x0f, 0x0f, 0x2d, 0x07, 0x08, 0x17, 0x00, 0x10];
-
-// Keep repeated searches of the same frame deterministic.
-function seededRandom(seed) {
-  let state = seed;
-  return () => {
-    state ^= state << 13;
-    state ^= state >>> 17;
-    state ^= state << 5;
-    return (state >>> 0) / 4294967296;
-  };
-}
-
 export function makeMatcher(tiles, rgb) {
   if (tiles.length !== TILES || rgb.length !== 64) throw new RangeError("Invalid tile or RGB table.");
   const project = makeProjector();
@@ -97,12 +86,12 @@ export function makeMatcher(tiles, rgb) {
 
   const pixels = new Float64Array(64 * 3);
   const projected = new Float64Array(64 * 3);
-  const sums = new Float64Array(CELLS * 3);
-  const norms = new Float64Array(CELLS);
+  const sums = new Float64Array(SEARCH_FRAMES * CELLS * 3);
+  const norms = new Float64Array(SEARCH_FRAMES * CELLS);
   const expanded = new Float32Array(CELLS * 66 * 3);
   let products;
 
-  function prepare(image, playback = false) {
+  function prepare(image, playback = false, frame = 0) {
     if (!playback) products ??= new Float32Array(CELLS * TILES * 9);
     if (image.length !== 256 * 240 * 4) throw new RangeError("Expected a 256×240 RGBA image.");
     for (let cell = 0; cell < CELLS; cell++) {
@@ -113,12 +102,13 @@ export function makeMatcher(tiles, rgb) {
       }
       for (let c = 0; c < 3; c++) project(pixels, projected, 3, c);
       let norm = 0;
-      sums.fill(0, cell * 3, cell * 3 + 3);
+      const sample = frame * CELLS + cell;
+      sums.fill(0, sample * 3, sample * 3 + 3);
       for (let i = 0; i < pixels.length; i++) {
         norm += pixels[i] * projected[i];
-        sums[cell * 3 + (i % 3)] += projected[i];
+        sums[sample * 3 + (i % 3)] += projected[i];
       }
-      norms[cell] = norm;
+      norms[sample] = norm;
       if (playback) {
         expanded.set(projected, cell * 66 * 3);
         continue;
@@ -127,7 +117,7 @@ export function makeMatcher(tiles, rgb) {
       // Index 0 covers the whole tile before adding colour differences at
       // masks 1, 2 and 3. Their correlations are reused across palette trials.
       let pos = 0;
-      let out = cell * TILES * 9;
+      let out = sample * TILES * 9;
       for (let k = 0; k < ends.length; k++) {
         const end = ends[k];
         let y = 0,
@@ -181,9 +171,10 @@ export function makeMatcher(tiles, rgb) {
   function score(palettes, index, errors) {
     setPalette(palettes, index);
     errors.fill(0);
-    for (let cell = 0; cell < CELLS; cell++) {
+    const samples = errors.length * 4;
+    let pos = 0;
+    for (let cell = 0; cell < samples; cell++) {
       const base = baseError(cell);
-      let pos = cell * TILES * 9;
       let best = Infinity;
       for (let id = 0; id < TILES; id++, pos += 9) {
         const error =
@@ -200,7 +191,7 @@ export function makeMatcher(tiles, rgb) {
           products[pos + 8] * coeff[11];
         if (error < best) best = error;
       }
-      errors[region[cell]] += Math.max(0, best);
+      errors[Math.floor(cell / CELLS) * BLOCKS + region[cell % CELLS]] += Math.max(0, best);
     }
   }
 
@@ -249,7 +240,10 @@ export function makeMatcher(tiles, rgb) {
           }
           error = Math.max(0, error);
           if (id === prior) current = error;
-          if (error < best) {
+          // Repeated palette entries can make two different tile masks
+          // identical. Keep the first index, like NumPy argmin, even if
+          // the rearranged dot products differ in their last few bits.
+          if (error < best - 1e-7) {
             winner = id;
             best = error;
           }
@@ -262,78 +256,79 @@ export function makeMatcher(tiles, rgb) {
     return ids;
   }
 
-  function evaluate(palettes) {
-    return Array.from({ length: 4 }, (_, i) => {
-      const errors = new Float64Array(BLOCKS);
-      score(palettes, i, errors);
-      return errors;
-    });
-  }
-
-  function choose(errors) {
+  // prepare_shot uses one assignment for the shot. Add each sampled
+  // frame's errors before selecting the best palette for each 16×16 block.
+  function assignFrames(images, palettes) {
+    const totals = Array.from({ length: 4 }, () => new Float64Array(BLOCKS));
+    const errors = new Float64Array(BLOCKS);
+    for (const image of images) {
+      prepare(image);
+      for (let k = 0; k < 4; k++) {
+        score(palettes, k, errors);
+        for (let i = 0; i < BLOCKS; i++) totals[k][i] += errors[i];
+      }
+    }
     const attributes = new Uint8Array(BLOCKS);
     for (let i = 0; i < BLOCKS; i++) {
       for (let k = 1; k < 4; k++) {
-        if (errors[k][i] < errors[attributes[i]][i]) attributes[i] = k;
+        if (totals[k][i] < totals[attributes[i]][i]) attributes[i] = k;
       }
     }
     return attributes;
   }
 
-  function assign(image, palettes) {
-    prepare(image);
-    return choose(evaluate(palettes));
-  }
+  // In find_palettes each sampled frame has independent blocks, so take
+  // the per-block minima BEFORE summing over the three frames.
+  function search(images, seed, report) {
+    if (images.length !== SEARCH_FRAMES) throw new RangeError("Expected three palette search frames.");
+    const { initial, steps } = getTrials(seed);
+    const palettes = initial.slice();
+    report?.(0);
+    const length = SEARCH_FRAMES * CELLS * TILES * 9;
+    if (products?.length !== length) products = new Float32Array(length);
+    for (let i = 0; i < SEARCH_FRAMES; i++) prepare(images[i], false, i);
 
-  function climb(seed) {
-    const random = seededRandom(seed);
-    const pick = (values) => values[Math.floor(random() * values.length)];
-    let palettes = Uint8Array.from({ length: 16 }, (_, i) => (i % 4 ? pick(choices) : 0x0f));
-    let errors = evaluate(palettes);
+    const errors = Array.from({ length: 4 }, () => new Float64Array(SEARCH_FRAMES * BLOCKS));
+    for (let i = 0; i < 4; i++) score(palettes, i, errors[i]);
     let best = totalError(errors);
+    let candidate = new Float64Array(SEARCH_FRAMES * BLOCKS);
 
-    for (let iteration = 0; iteration < 96; iteration++) {
-      const trial = palettes.slice();
-      let next;
-      if (random() < 0.04) {
-        const color = pick(backgrounds);
-        if (color === palettes[0]) continue;
-        for (let i = 0; i < 16; i += 4) trial[i] = color;
-        next = evaluate(trial);
-      } else {
-        const index = Math.floor(random() * 4);
-        const changes = random() < 0.5 ? 1 : 2;
-        for (let i = 0; i < changes; i++) {
-          trial[index * 4 + 1 + Math.floor(random() * 3)] = pick(choices);
-        }
-        next = errors.slice();
-        next[index] = new Float64Array(BLOCKS);
-        score(trial, index, next[index]);
-      }
-      const loss = totalError(next);
+    // trials.js supplies NumPy's seeded choices from convert.py's COLOURS.
+    // Slots 1–3 can change. Slot 0 stays black ($0F) in all four palettes.
+    for (let i = 0; i < ITERATIONS; i++) {
+      const pos = i * 5;
+      const index = steps[pos];
+      const start = index * 4;
+      const first = start + steps[pos + 1];
+      const second = start + steps[pos + 3];
+      const oldFirst = palettes[first],
+        oldSecond = palettes[second];
+      palettes[first] = steps[pos + 2];
+      if (steps[pos + 3]) palettes[second] = steps[pos + 4];
+
+      const previous = errors[index];
+      score(palettes, index, candidate);
+      errors[index] = candidate;
+      const loss = totalError(errors);
       if (loss < best) {
         best = loss;
-        palettes = trial;
-        errors = next;
+        candidate = previous;
+      } else {
+        errors[index] = previous;
+        palettes[first] = oldFirst;
+        palettes[second] = oldSecond;
       }
+      if ((i + 1) % 20 === 0) report?.((i + 1) / ITERATIONS);
     }
-    return { palettes, errors, best };
+    return { palettes, best };
   }
 
-  function search(image) {
-    prepare(image);
-    const first = climb(0x215af5f1);
-    const second = climb(0x728ae622);
-    const { palettes, errors } = first.best <= second.best ? first : second;
-    return { palettes, attributes: choose(errors) };
-  }
-
-  return { assign, match, search };
+  return { assignFrames, match, search };
 }
 
 function totalError(errors) {
   let total = 0;
-  for (let i = 0; i < BLOCKS; i++) {
+  for (let i = 0; i < errors[0].length; i++) {
     total += Math.min(errors[0][i], errors[1][i], errors[2][i], errors[3][i]);
   }
   return total;
