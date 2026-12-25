@@ -2,7 +2,9 @@
 
 Play a 12-second video with sound inside Super Mario Bros. on the NES, or turn your own clip into controller inputs.
 
-## Play the demo
+**[Try the browser demo](https://raoneel.github.io/smb_player/)** to see your own MP4 rendered with Super Mario Bros. tiles. It runs locally without a ROM or emulator.
+
+## Play the demo in Mesen
 
 You'll need [Mesen 2.1.1](https://github.com/SourMesen/Mesen2/releases/tag/2.1.1) and an unmodified NTSC Super Mario Bros. ROM. On macOS and Linux, install SDL2 first.
 
