@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#181a1d" />
+    <title>smbplayer</title>
+    <meta
+      name="description"
+      content="Turn your own videos into animated 8-bit tile art. Preview, compare, and export in your browser."
+    />
+    <link rel="icon" href="./smbplayer.svg" />
+    <link rel="preload" as="font" type="font/woff2" href="space.woff2" crossorigin />
+    <link rel="preload" as="font" type="font/woff2" href="pixel.woff2" crossorigin />
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="atlas.css" />
+  </head>
+  <body>
+    <header>
+      <div class="wrap top">
+        <div class="brand">
+          <img src="smbplayer.svg" width="86" height="50" alt="" />
+          <div>
+            <h1>smbplayer</h1>
+            <span>8-bit video system</span>
+          </div>
+        </div>
+        <nav aria-label="Studio">
+          <button id="explore" aria-label="Tile explorer">
+            <i data-icon="grid"></i><span>Tile explorer</span>
+          </button>
+          <button id="help" aria-label="How it works">
+            <i data-icon="help"></i><span>How it works</span>
+          </button>
+          <button class="action primary" id="open"><i data-icon="folder"></i>Open MP4</button>
+        </nav>
+      </div>
+    </header>
+    <main class="wrap">
+      <input type="file" id="file" accept="video/mp4,.mp4" hidden />
+      <video id="video" playsinline preload="auto" hidden></video>
+      <div class="workspace">
+        <section class="window player" aria-label="Video preview" id="player">
+          <div class="bar">
+            <div class="filename">
+              <span class="led" aria-hidden="true"></span><strong id="name">Sunset Drive</strong
+              ><span id="demo">DEMO</span>
+            </div>
+            <div class="segments" role="group" aria-label="Preview mode" id="view">
+              <button data-mode="original" aria-pressed="false">Original</button>
+              <button data-mode="split" aria-pressed="false"><i data-icon="split"></i>Split</button>
+              <button data-mode="effect" aria-pressed="true">NES</button>
+            </div>
+          </div>
+          <div class="screen" id="screen">
+            <canvas id="original" width="960" height="720"></canvas>
+            <canvas
+              id="output"
+              width="256"
+              height="240"
+              aria-label="NES video output"
+              aria-describedby="tileHelp"
+            ></canvas>
+            <span id="tileHelp" hidden
+              >Use the arrow keys to inspect tiles and Enter to open the tile explorer.</span
+            >
+            <div id="tileOutline" hidden></div>
+            <div id="tilePeek" role="tooltip" hidden>
+              <div class="peekHeading"><strong id="peekId"></strong><span id="peekSource"></span></div>
+              <canvas id="peekCrop" width="144" height="96" aria-hidden="true"></canvas>
+              <div id="peekRole"></div>
+            </div>
+            <div id="divider" hidden>
+              <span><i data-icon="split"></i></span>
+            </div>
+            <input
+              type="range"
+              id="compare"
+              aria-label="Compare original and NES output"
+              min="0"
+              max="100"
+              value="50"
+              hidden
+            />
+            <div class="message" id="message" role="status" hidden></div>
+          </div>
+          <div class="transport">
+            <button id="play" aria-label="Play" title="Play"><i data-icon="play"></i></button>
+            <span class="time" id="elapsed">0:00</span>
+            <input
+              type="range"
+              id="seek"
+              min="0"
+              max="12"
+              step="0.01"
+              value="0"
+              aria-label="Timeline"
+            />
+            <span class="time" id="duration">0:12</span>
+            <div class="volume">
+              <button id="mute" aria-label="Mute" title="Mute"><i data-icon="sound"></i></button>
+              <input type="range" id="level" min="0" max="100" value="80" aria-label="Volume" />
+            </div>
+            <button id="loop" title="Loop" aria-label="Loop" aria-pressed="true">
+              <i data-icon="loop"></i>
+            </button>
+            <button id="expand" title="Fullscreen" aria-label="Fullscreen">
+              <i data-icon="expand"></i>
+            </button>
+          </div>
+        </section>
+        <aside class="window" aria-label="Output settings">
+          <div class="bar">
+            <h2>NES output</h2>
+            <div class="vent"></div>
+          </div>
+          <div class="settings">
+            <div id="hardware">
+              <div class="setting">
+                <span>Background palettes</span>
+                <div id="colors"></div>
+              </div>
+              <div id="stats">
+                <div>Screen <strong>256 × 240</strong></div>
+                <div>Tile grid <strong>32 × 30</strong></div>
+                <div>Palette <strong id="status">Auto</strong></div>
+              </div>
+            </div>
+            <div class="setting audio">
+              <button id="retro" role="switch" aria-checked="true">
+                <i data-icon="wave"></i><span id="audioName">8-bit audio</span>
+                <span class="switch"></span>
+              </button>
+            </div>
+            <button id="export" class="action primary"><i data-icon="download"></i>Export video</button>
+          </div>
+        </aside>
+      </div>
+      <footer>
+        <button id="dropHint">
+          <i data-icon="file"></i><span>Drop an MP4 anywhere to open it</span>
+        </button>
+        <button id="restore" hidden><i data-icon="reset"></i>Load demo</button>
+        <span><i data-icon="lock"></i>Videos stay on your device</span>
+      </footer>
+    </main>
+    <div id="drop" hidden>
+      <div><i data-icon="folder"></i>Drop your MP4 here</div>
+    </div>
+    <dialog id="about">
+      <div class="bar">
+        <h2>How it works</h2>
+        <button aria-label="Close" data-close><i data-icon="x"></i></button>
+      </div>
+      <article>
+        <p>
+          Select an MP4 or drag it onto the player. Everything runs in this tab, including sound and
+          export.
+        </p>
+        <h3>NES output</h3>
+        <p>
+          The encoder compares each 8 × 8 patch with 256 Super Mario Bros. background tiles at four
+          scales. Four palettes share one background color. Each 16 × 16 region uses one palette.
+        </p>
+        <p>
+          Like the original converter, the player updates groups of five tiles. The player crops video
+          to 4:3, detects cuts automatically and uses a shorter palette search than the original offline
+          encoder. Drag the divider in Split view to compare the original and NES pictures.
+        </p>
+        <h3>Tile explorer</h3>
+        <p>
+          In NES view, hover over a tile to see its name and a close-up from the game when available.
+          Click or tap the tile to pause and open it in the explorer.
+        </p>
+        <p>
+          Find a tile by name, hexadecimal ID or world. A yellow arrow marks one verified position in a
+          Mesen screenshot. Some scenes were reached by changing the level or player position in memory.
+          Switch to In frame to see every use in your video.
+        </p>
+        <h3>Sound and export</h3>
+        <p>
+          8-bit audio simulates the NES player’s 7-bit mono output. The demo is silent. Export saves the
+          processed picture and selected audio at normal playback speed.
+        </p>
+        <div class="keys"><kbd>Space</kbd> Play / pause <kbd>M</kbd> Mute <kbd>F</kbd> Fullscreen</div>
+      </article>
+    </dialog>
+    <dialog id="save">
+      <div class="bar">
+        <h2 id="exportTitle">Export video</h2>
+        <button aria-label="Close" data-close><i data-icon="x"></i></button>
+      </div>
+      <article>
+        <div id="spec"></div>
+        <p id="exportText"></p>
+        <progress id="progress" value="0" max="1" hidden></progress>
+        <button class="action primary" id="record">Start export</button>
+        <a download class="action primary" id="download" hidden
+          ><i data-icon="download"></i>Save video</a
+        >
+      </article>
+    </dialog>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
